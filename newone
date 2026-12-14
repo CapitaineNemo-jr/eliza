@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>イライザ風対話システム（エンジン強化版）</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--panel2:#eef1f7;--line:#d6dce8;--text:#1a2030;--muted:#5d6b82;--accent:#2f7fd9}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+header{padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel);display:flex;justify-content:space-between;align-items:center}
+h1{font-size:17px}
+.badge{font-size:11px;background:#e0ecff;color:var(--accent);padding:3px 8px;border-radius:99px;font-weight:700}
+button{font:inherit;font-size:13px;padding:6px 14px;border-radius:6px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer}
+button.pri{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
+.layout{padding:20px 24px;max-width:720px;margin:0 auto}
+.chat{display:flex;flex-direction:column;height:560px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+.log{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;background:#f7f9fc;border-radius:14px 14px 0 0}
+.msg{max-width:84%;padding:8px 12px;border-radius:12px;font-size:14px;white-space:pre-wrap;word-break:break-word}
+.msg.bot{align-self:flex-start;background:#fff;border:1px solid var(--line)}
+.msg.me{align-self:flex-end;background:#dbeafe;border:1px solid #b9d4f6}
+.msg .who{display:block;font-size:11px;color:var(--muted)}
+.form{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+.form input{flex:1;font:inherit;font-size:14px;padding:8px 10px;border:2px solid var(--line);border-radius:6px}
+.form input:focus{outline:none;border-color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">イライザ風対話システム</h1>
+  <span class="badge">Engine v2.0（記憶・文脈・反転搭載）</span>
+</header>
+<div class="layout">
+  <div class="chat">
+    <div class="log" id="log"></div>
+    <form class="form" id="form">
+      <input id="inp" autocomplete="off">
+      <button class="pri" type="submit">送信</button>
+      <button type="button" id="resetBtn">最初から</button>
+    </form>
+  </div>
+</div>
+
+<script>
+// ============================================================
+//  ① 台本（新機能用の設定も追加されています）
+// ============================================================
+const SCRIPT = {
+  title: 'イライザ風対話システム',
+  greeting: 'こんにちは！在校生です。気になることがあれば、何でも話しかけてください。',
+  placeholder: '例：私の高校ではプログラミングが苦手でした / 数学が不安です',
+
+  // 【新機能1】人称の反転辞書（{0}に差し込む前に自動変換する）
+  reflections: [
+    ['私の', 'あなたの'], ['わたしの', 'あなたの'],
+    ['僕の', 'あなたの'], ['ぼくの', 'あなたの'], ['俺の', 'あなたの'],
+    ['私は', 'あなたは'], ['わたしは', 'あなたは'],
+    ['僕は', 'あなたは'], ['ぼくは', 'あなたは'], ['俺は', 'あなたは'],
+    ['私', 'あなた'], ['わたし', 'あなた'], ['僕', 'あなた'], ['ぼく', 'あなた'], ['俺', 'あなた'],
+    ['自分', 'あなた自身']
+  ],
+
+  // 【新機能2】記憶ルール（会話の途中で覚えておき、後で話題を振るためのパターン）
+  memories: [
+    { pattern: /([^、。はがもを]+)(?:が|は)(?:好き|得意)/, template: 'そういえば、さっき「{0}が好き」とおっしゃっていましたよね。大学の授業でもそういった分野に関わりたいですか？' },
+    { pattern: /([^、。はがもを]+)(?:が|は|も)(?:苦手|嫌い|不安)/, template: '話が変わりますが、先ほど「{0}」について気になっているようでしたよね。もう少し詳しく不安な点を聞かせてもらえますか？' },
+    { pattern: /(?:夢|目標|なりたい)(?:は|が)?([^、。]+)/, template: 'そういえば、将来の目標として「{0}」を挙げていましたよね。そのために大学で一番学びたいことは何ですか？' }
+  ],
+
+  // 【新機能3】ボットが質問した直後に「はい」「いいえ」で答えられたときの返事
+  yesNo: {
+    yesPattern: /^(?:はい|うん|そう|そうです|ええ|もちろん|あります|好き|得意|気になる|気になります)[！!。．]?$/,
+    noPattern: /^(?:いいえ|いや|ううん|ちがう|違います|ない|ありません|苦手|嫌い|気にならない|別に)[！!。．]?$/,
+    yesReplies: [
+      'そうなんですね！その気持ちがあれば、大学に入ってからもきっと楽しく学べると思いますよ。ほかに気になっていることはありますか？',
+      'なるほど、前向きですね！具体的にイメージしていることがあればぜひ教えてください。'
+    ],
+    noReplies: [
+      'そうでしたか！無理に意識しなくても大丈夫ですよ。大学に入ってから新しく見つかることもたくさんありますから。',
+      'なるほど、分かりました。では、ほかに一番重視しているポイントはありますか？'
+    ]
+  },
+
+  rules: [
+    { name: '不安・心配', priority: 8, pattern: /(?:不安|心配|ついていけ|自信がな|やっていけ)/,
+      reply: [
+        'その気持ち、すごくわかります。私も入学前は同じでした。どんなところが一番不安ですか？',
+        '最初はみんな同じように不安を抱えていますよ。1年生向けのサポート体制もあるので安心してくださいね。'
+      ] },
+    { name: '迷い', priority: 7, pattern: /(?:迷って|迷う|悩んで|悩む|決められ)/,
+      reply: '迷いますよね。ほかの学科と比べて迷っていますか？それとも、ほかの大学と？' },
+    { name: '好き・得意', priority: 6, pattern: /([^、。はがもを]+)(?:が|は)(?:好き|得意)/,
+      reply: '「{0}」が好きなんですね！好きなことがあるのは強みですし、この学科でも活かせると思いますよ。どんなところが好きですか？' },
+    { name: '苦手・嫌い', priority: 6, pattern: /([^、。はがもを]+)(?:が|は|も)(?:苦手|嫌い|できない)/,
+      reply: '「{0}」が苦手なんですね。入学してから授業についていけるか気になりますか？' },
+    { name: '難しい・大変', priority: 4, pattern: /([^、。はがもを]+)(?:は|って|が)(?:難しい|むずかしい|大変|きつい)/,
+      reply: '「{0}」は正直、最初は大変でした。でも友達と教え合ってなんとかなりましたよ。何か心配なことがありますか？' },
+    { name: '夢・目標', priority: 6, pattern: /(?:夢|目標|なりたい)(?:は|が)?(.*)/,
+      reply: 'いいですね！その目標、ぜひ聞かせてください。どうしてそう思うようになったんですか？' },
+    { name: '一人称トーク', priority: 3, pattern: /(?:私|わたし|僕|ぼく|俺)(?:の|は|が)(.+)/,
+      reply: 'あなたの「{0}」についてですね。もう少し詳しく教えてもらえますか？' },
+    { name: '未経験', priority: 7, pattern: /(?:未経験|初心者|やったことな|やったことがな|経験がな|触ったことな|触ったことがな)/,
+      reply: '大丈夫です！私の学年も半分くらいは未経験でした。1年生の授業は基礎からなので安心してください。今は何かパソコンで触っていますか？' },
+    { name: '数学', priority: 6, pattern: /(?:数学|数Ⅲ|数III|数3|微分|積分|線形代数|統計)/,
+      reply: '数学は正直けっこう使います。でも1年生で高校の復習から入るので、苦手でもなんとかなりましたよ。数学は好きですか？' },
+    { name: 'プログラミング', priority: 6, pattern: /(?:プログラミング|プログラム|コード|Python|パイソン|Java|C言語)/,
+      reply: '1年生ではPythonから始めました。最初は簡単なゲームを作ったりして、けっこう楽しかったです。プログラミングに興味がありますか？' },
+    { name: 'AI', priority: 6, pattern: /(?:AI|人工知能|機械学習|ChatGPT|生成AI|データサイエンス)/,
+      reply: 'AIの授業は3年生から本格的になります。私も今ちょうど機械学習の授業を取っていますよ。AIのどんなところに興味がありますか？' },
+    { name: '授業', priority: 4, pattern: /(?:授業|講義|カリキュラム|勉強|学べ|学ぶ|習う)/,
+      reply: '1年生は基礎の授業が中心で、2年生から実験や演習が増えます。特に気になる分野はありますか？' },
+    { name: '課題', priority: 5, pattern: /(?:課題|レポート|宿題|提出)/,
+      reply: '課題は週に2〜3個くらいです。忙しい週もありますが、友達と図書館で一緒にやると乗り切れます。課題の量が気になりますか？' },
+    { name: 'テスト・単位', priority: 5, pattern: /(?:テスト|試験|単位|留年|成績|GPA)/,
+      reply: 'テストは学期末にまとめてある授業が多いです。毎回出席して課題を出していれば、単位はちゃんと取れますよ。テスト勉強は得意な方ですか？' },
+    { name: '研究室', priority: 5, pattern: /(?:研究室|ゼミ|卒研|卒業研究|卒論|研究)/,
+      reply: '研究室は3年生の後半に決まります。私は今ちょうど、どこにしようか迷っているところです。どんな研究に興味がありますか？' },
+    { name: 'PC', priority: 6, pattern: /(?:パソコン|PC|ノートPC|Mac|マック|Windows)/,
+      reply: '入学時にノートパソコンを用意します。スペックの目安は入学前に案内がありますよ。今、自分のパソコンは持っていますか？' },
+    { name: '就職・進路', priority: 6, pattern: /(?:就職|就活|仕事|企業|進路|将来|エンジニア)/,
+      reply: '先輩たちは、IT企業のエンジニアや、メーカー、公務員などいろいろな道に進んでいます。将来やってみたい仕事はありますか？' },
+    { name: '入試', priority: 6, pattern: /(?:入試|受験|推薦|面接|共通テスト|総合型|AO|過去問|倍率)/,
+      reply: '入試の詳しいことは、入試相談ブースで教えてもらえます。私の体験談でよければ話せますよ。どの入試方式を考えていますか？' },
+    { name: '学費', priority: 8, pattern: /(?:学費|授業料|奨学金|お金|費用|入学金)/,
+      reply: 'お金のことは大事なので、正確な情報を入試課のブースで聞いてみてください。奨学金を使っている友達もけっこういますよ。' },
+    { name: 'サークル', priority: 5, pattern: /(?:サークル|部活|クラブ)/,
+      reply: '私はプログラミングサークルとフットサルサークルに入っています。サークルは数がたくさんあって、選ぶのが楽しいですよ。高校では何部ですか？' },
+    { name: 'バイト', priority: 5, pattern: /(?:バイト|アルバイト)/,
+      reply: '私は週2回、塾の講師のバイトをしています。授業との両立はできていますよ。バイトでやってみたい仕事はありますか？' },
+    { name: '一人暮らし・通学', priority: 5, pattern: /(?:一人暮らし|下宿|寮|通学|実家|電車|通う)/,
+      reply: '私は実家から電車で1時間かけて通っています。一人暮らしの友達も多いですよ。通学か一人暮らしか、どちらを考えていますか？' },
+    { name: '友達', priority: 5, pattern: /(?:友達|友人|人間関係|仲間|知り合い)/,
+      reply: '入学してすぐのオリエンテーションや、1年生のグループ演習で自然と友達ができました。人見知りする方ですか？' },
+    { name: '学食', priority: 4, pattern: /(?:学食|食堂|ランチ|キャンパス|施設|図書館|カフェ)/,
+      reply: '学食のおすすめはカレーです！安くて量も多いですよ。今日はもう学食に行ってみましたか？' },
+    { name: '挨拶', priority: 2, pattern: /(?:こんにちは|こんばんは|はじめまして|おはよう|よろしく)/,
+      reply: 'こんにちは！来てくれてありがとうございます。学科のことと大学生活のこと、どちらから聞きたいですか？' },
+    { name: '感謝', priority: 3, pattern: /(?:ありがとう|参考になり|助かり)/,
+      reply: 'どういたしまして！ほかに聞きたいことはありますか？' },
+    { name: '別れ', priority: 4, pattern: /(?:さようなら|失礼します|また来ます|バイバイ|では)/,
+      reply: '今日は来てくれてありがとうございました！春にキャンパスで会えるのを楽しみにしています。' },
+    { name: '疑問文', priority: 1, pattern: /[?？]|(?:ですか|ますか)$/,
+      reply: 'いい質問ですね。もう少し具体的に聞いてもいいですか？' },
+  ],
+
+  fallbacks: [
+    'なるほど。ほかに、大学生活で気になっていることはありますか？',
+    'たとえば授業、サークル、通学、就職……どのあたりが気になりますか？',
+    'それについては、ブースの先生に聞くと確実かもしれません。ほかに何かありますか？',
+  ],
+};
+</script>
+
+<script>
+// ============================================================
+//  ② 対話エンジン v2.0（記憶・文脈・人称反転・連続回避）
+// ============================================================
+class Eliza {
+  constructor(script) {
+    this.script = script;
+    this.reset();
+  }
+
+  reset() {
+    this.used = new Map();       // ルールごとの使用回数
+    this.fallbackCount = 0;      // フォールバック回数
+    this.memoryStack = [];       // 【新】覚えておいた話題のストック
+    this.lastBotAsked = false;   // 【新】直前のボットの発言が質問だったか
+    this.lastRuleName = null;    // 【新】直前に使ったルール名（連続回避用）
+  }
+
+  // 【新】人称の反転処理（「私の」→「あなたの」など）
+  reflect(text) {
+    if (!this.script.reflections) return text;
+    let result = text;
+    for (const [from, to] of this.script.reflections) {
+      result = result.split(from).join(to);
+    }
+    return result;
+  }
+
+  // 【新】発言の中から記憶すべきフレーズを抽出してストックする
+  extractMemory(text) {
+    if (!this.script.memories) return;
+    for (const mem of this.script.memories) {
+      const m = mem.pattern.exec(text);
+      if (m && m[1]) {
+        const captured = this.reflect(m[1].trim());
+        const topic = mem.template.split('{0}').join(captured);
+        // 同じ記憶が重複しないように保存
+        if (!this.memoryStack.includes(topic)) {
+          this.memoryStack.push(topic);
+        }
+      }
+    }
+  }
+
+  // 【新】直前の質問に対する「はい・いいえ」判定
+  checkYesNo(text) {
+    if (!this.lastBotAsked || !this.script.yesNo) return null;
+    const { yesPattern, noPattern, yesReplies, noReplies } = this.script.yesNo;
+    if (yesPattern.test(text)) return this.pick('__yes__', yesReplies);
+    if (noPattern.test(text)) return this.pick('__no__', noReplies);
+    return null;
+  }
+
+  findMatches(text) {
+    const hits = [];
+    this.script.rules.forEach((rule, order) => {
+      const m = rule.pattern.exec(text);
+      if (m) hits.push({ rule, order, match: m });
+    });
+    hits.sort((a, b) => (b.rule.priority || 0) - (a.rule.priority || 0) || a.order - b.order);
+    return hits;
+  }
+
+  respond(text) {
+    // 1. まず、この発言の中に覚えておくべきキーワードがあれば記憶する
+    this.extractMemory(text);
+
+    let finalReply = '';
+
+    // 2. 直前にボットが質問していて、ユーザーが「はい/いいえ」で答えた場合の処理
+    const yesNoReply = this.checkYesNo(text);
+    if (yesNoReply) {
+      finalReply = yesNoReply;
+      this.lastRuleName = '__yesno__';
+    } else {
+      // 3. 通常ルール検索
+      const hits = this.findMatches(text);
+
+      if (hits.length > 0) {
+        // 【新】直前と同じルールが連続ヒットし、かつ2番目以降の候補がある場合は2番目を優先する
+        let chosen = hits[0];
+        if (chosen.rule.name === this.lastRuleName && hits.length > 1) {
+          chosen = hits[1];
+        }
+
+        const { rule, match } = chosen;
+        const replyTemplate = this.pick(rule, rule.reply);
+        const rawCaptured = (match[1] ?? match[0]).trim();
+        const reflected = this.reflect(rawCaptured);
+
+        finalReply = replyTemplate.split('{0}').join(reflected || 'それ');
+        this.lastRuleName = rule.name;
+      } else {
+        // 4. どのルールにも当てはまらない場合
+        finalReply = this.fallback();
+        this.lastRuleName = null;
+      }
+    }
+
+    // ボットの返答が疑問文で終わっているかを記録（次のターンの「はい・いいえ」判定用）
+    this.lastBotAsked = /[?？]$/.test(finalReply.trim());
+    return finalReply;
+  }
+
+  pick(key, reply) {
+    if (!Array.isArray(reply)) return reply;
+    const n = this.used.get(key) || 0;
+    this.used.set(key, n + 1);
+    return reply[n % reply.length];
+  }
+
+  // 【新】フォールバック時、記憶ストックがあればそちらを優先して話題を振る
+  fallback() {
+    if (this.memoryStack.length > 0) {
+      // 一番古い記憶を取り出して話題にする（一度使ったら消去）
+      return this.memoryStack.shift();
+    }
+    const list = this.script.fallbacks;
+    if (!list || list.length === 0) return 'そうなんですね。';
+    return list[this.fallbackCount++ % list.length];
+  }
+}
+</script>
+
+<script>
+// ============================================================
+//  ③ 画面まわり（元の構造のまま）
+// ============================================================
+const eliza = new Eliza(SCRIPT);
+const $log = document.getElementById('log');
+const $form = document.getElementById('form');
+const $input = document.getElementById('inp');
+
+document.title = SCRIPT.title;
+document.getElementById('title').textContent = SCRIPT.title;
+$input.placeholder = SCRIPT.placeholder || '';
+
+function addMessage(who, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + who;
+  const name = document.createElement('span');
+  name.className = 'who';
+  name.textContent = who === 'me' ? 'あなた' : 'イライザ';
+  div.append(name, text);
+  $log.appendChild(div);
+  $log.scrollTop = $log.scrollHeight;
+}
+
+function start() {
+  $log.innerHTML = '';
+  eliza.reset();
+  addMessage('bot', SCRIPT.greeting);
+}
+
+$form.addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $input.value.trim();
+  if (!text) return;
+  $input.value = '';
+  addMessage('me', text);
+  addMessage('bot', eliza.respond(text));
+});
+
+document.getElementById('resetBtn').addEventListener('click', start);
+start();
+</script>
+</body>
+</html>
